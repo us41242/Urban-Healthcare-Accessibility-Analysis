@@ -4,52 +4,66 @@ import networkx as nx
 from shapely.geometry import Point, Polygon
 import matplotlib.pyplot as plt
 
-# Load the data we saved earlier
-print("⏳ Loading data (this may take a moment)...")
+# Load the data
+print("⏳ Loading data...")
 G = ox.load_graphml("data/las_vegas_network.graphml")
 hospitals = gpd.read_file("data/las_vegas_hospitals.geojson")
 
-# --- STEP 1: PREPARE THE NETWORK FOR ANALYSIS ---
-print("🚗 Calculating travel speeds across the network...")
-# Add estimated speeds to each edge based on road type
+# --- STEP 1: ADD PHYSICS ---
+print("🚗 Calculating travel speeds...")
 G = ox.add_edge_speeds(G)
-# Then calculate travel time (in seconds) for each edge
 G = ox.add_edge_travel_times(G)
 
-# --- STEP 2: SELECT A HOSPITAL TO ANALYZE ---
-target_hospital = hospitals.iloc[0] 
+# --- STEP 2: PROJECT EVERYTHING TO METERS ---
+# This is the critical fix. We project the graph to UTM (meters)
+G_proj = ox.project_graph(G)
+
+# NOW, we must project the hospitals to match the graph's system
+# The graph knows which UTM zone Las Vegas is in; we copy that logic.
+hospitals_proj = hospitals.to_crs(G_proj.graph['crs'])
+
+# --- STEP 3: PICK A VALID TARGET ---
+# Let's filter out "Unknown" names so the title looks better
+named_hospitals = hospitals_proj[hospitals_proj['name'] != 'Unknown']
+
+# Pick the first one that has a real name
+target_hospital = named_hospitals.iloc[0]
 print(f"🏥 Analyzing access for: {target_hospital['name']}")
 
-# --- STEP 3: FIND THE NEAREST NODE IN THE NETWORK ---
-# Project the graph to UTM (for accurate distance calculations)
-G_proj = ox.project_graph(G)
+# --- STEP 4: ANALYSIS ---
+# Get coordinates from the *projected* (meters) hospital data
 X = target_hospital.geometry.x
 Y = target_hospital.geometry.y
 
-# Find the nearest node to the hospital location
+# Find the nearest street node to this point
 center_node = ox.distance.nearest_nodes(G_proj, X, Y)
 
-# --- STEP 4: COMPUTE THE ISOCHRONE (15-MINUTE DRIVE TIME) ---
-trip_time = 15 # minutes
+# Calculate 15-minute isochrone (900 seconds)
+trip_time = 15 
 travel_speed_seconds = trip_time * 60
-
-# Generate the subgraph of all nodes reachable within the travel time
 subgraph = nx.ego_graph(G_proj, center_node, radius=travel_speed_seconds, distance='travel_time')
 
-# --- STEP 5: CREATE A POLYGON OF THE REACHABLE AREA ---
-# Convert the reachable nodes into a polygon shape
+# --- STEP 5: VISUALIZE ---
 node_points = [Point((data['x'], data['y'])) for node, data in subgraph.nodes(data=True)]
 bounding_poly = gpd.GeoSeries(node_points).unary_union.convex_hull
 
 print("✨ Analysis complete! Generating map...")
 
-# --- STEP 6: VISUALIZE THE RESULTS ---
 fig, ax = plt.subplots(figsize=(10, 10))
-# 1. Plot the hospital location (Red 'P' marker)
-gpd.GeoSeries([target_hospital.geometry]).plot(ax=ax, color='red', marker='P', markersize=200, zorder=5, label='Hospital')
-# 2. Plot the isochrone polygon (Green shaded area)
-gpd.GeoSeries([bounding_poly]).plot(ax=ax, color='green', alpha=0.4, label='15-min Drive Time')
-# 3. Plot the street network (Light gray lines)
+
+# 1. Plot the 15-min drive zone (Green)
+gpd.GeoSeries([bounding_poly]).plot(ax=ax, color='#00CC66', alpha=0.6, zorder=3, label='15-min Drive')
+
+# 2. Plot the Hospital (Red)
+gpd.GeoSeries([target_hospital.geometry]).plot(ax=ax, color='red', marker='P', markersize=300, zorder=5, label='Hospital')
+
+# 3. Add a basemap context (Optional, draws simple streets)
+# We use the bounding box of our polygon to set the zoom
+minx, miny, maxx, maxy = bounding_poly.bounds
+ax.set_xlim(minx - 1000, maxx + 1000)
+ax.set_ylim(miny - 1000, maxy + 1000)
+
 plt.title(f"15-Minute Drive Time: {target_hospital['name']}")
 plt.legend()
+plt.axis('off') # Hide the axis numbers
 plt.show()
