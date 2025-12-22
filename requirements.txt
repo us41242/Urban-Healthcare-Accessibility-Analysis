@@ -1,0 +1,7 @@
+geopandas
+osmnx
+folium
+matplotlib
+mapclassify
+shapely
+requests
